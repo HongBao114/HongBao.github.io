@@ -193,7 +193,9 @@
         }
 
         async function loadFromGitHub() {
-            const response = await fetch(API + '/git/trees/' + BRANCH + '?recursive=1', {
+            // 带上时间戳 + no-store：GitHub 接口默认缓存 60 秒，新上传的文件会晚一分钟才出现。
+            const response = await fetch(API + '/git/trees/' + BRANCH + '?recursive=1&t=' + Date.now(), {
+                cache: 'no-store',
                 headers: { accept: 'application/vnd.github+json' },
             })
             if (!response.ok) throw new Error('GitHub 接口返回 ' + response.status)
