@@ -4,6 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>红包的文件分享站</title>
+    <!-- 提前和 CDN 建连，第一次点下载更快 -->
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
     <style>
         body {
             font-family: Arial, "Microsoft YaHei", sans-serif;
@@ -65,17 +67,27 @@
         .file-item:last-child { border-bottom: none; }
         .file-name { word-break: break-all; }
         .file-sub { display: block; margin-top: 4px; color: #888; font-size: 12px; }
+        .actions { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
         .download-btn {
-            flex: none;
             background: #4CAF50;
             color: white;
             padding: 8px 15px;
+            border: none;
             border-radius: 5px;
-            text-decoration: none;
             font-size: 0.9em;
             white-space: nowrap;
+            cursor: pointer;
+            min-width: 86px;
+            font-family: inherit;
         }
-        .download-btn:hover { background: #45a049; }
+        .download-btn:hover:not(:disabled) { background: #45a049; }
+        .download-btn:disabled { background: #8fc79a; cursor: default; }
+        .direct-link {
+            font-size: 11px;
+            color: #999;
+            text-decoration: none;
+        }
+        .direct-link:hover { color: #667eea; text-decoration: underline; }
         .state { color: #888; font-size: 14px; padding: 10px 0; }
         .error { color: #c0392b; font-size: 14px; line-height: 1.7; }
         .error a { color: #667eea; }
@@ -86,6 +98,12 @@
             background: #fff8e1;
             color: #8a6d3b;
             font-size: 12px;
+        }
+        .tip {
+            margin: 14px 0 0;
+            text-align: center;
+            font-size: 12px;
+            color: #aaa;
         }
     </style>
 </head>
@@ -100,16 +118,18 @@
         <div id="file-items"><p class="state">正在读取文件列表…</p></div>
         <div id="file-count"></div>
     </div>
+    <p class="tip">下载走 jsDelivr 加速线路；失败会自动改用直连</p>
 
     <script>
-        // 自动扫描仓库目录，不依赖手写的 files.json：
-        //   files/ 里的文件（含子文件夹）自动出现；
-        //   根目录里以前上传的老文件也一并列出；网站自己的文件自动跳过。
+        // 文件列表：每次打开页面扫一遍仓库目录（files/ 里的东西自动出现，含子文件夹）。
+        // 下载：GitHub Pages 在国内很慢（实测 20 多 KB/s），改成走 jsDelivr CDN
+        //      （同一个文件实测 800 KB/s 左右），并且用 fetch 流式下载以便显示进度。
         const OWNER = 'HongBao114'
         const REPO = 'HongBao.github.io'
         const BRANCH = 'main'
         const FOLDER = 'files'
         const API = 'https://api.github.com/repos/' + OWNER + '/' + REPO
+        const CDN = 'https://cdn.jsdelivr.net/gh/' + OWNER + '/' + REPO + '@' + BRANCH + '/'
 
         // 网站自身的文件，不当作可下载内容
         const SITE_FILES = ['index.html', 'readme.md', 'cname', 'files.json', '.nojekyll', 'license', 'license.md', '404.html']
@@ -138,7 +158,11 @@
             return '<div class="file-item">'
                 + '<div class="file-name"><strong>📄 ' + escapeHtml(item.label) + '</strong>'
                 + '<span class="file-sub">大小: ' + formatSize(item.size) + '</span></div>'
-                + '<a href="' + encodePath(item.path) + '" class="download-btn" download>下载</a>'
+                + '<div class="actions">'
+                + '<button class="download-btn" type="button" data-path="' + escapeHtml(item.path) + '"'
+                + ' data-name="' + escapeHtml(item.label.split('/').pop()) + '">下载</button>'
+                + '<a class="direct-link" href="' + encodePath(item.path) + '" download>直连</a>'
+                + '</div>'
                 + '</div>'
         }
 
@@ -210,7 +234,7 @@
             const data = await response.json()
             if (!Array.isArray(data)) throw new Error('缓存列表格式不对')
             return data.map(function (file) {
-                return { path: file.name, size: file.size, label: file.name }
+                return { path: FOLDER + '/' + file.name, size: file.size, label: file.name }
             })
         }
 
@@ -233,6 +257,81 @@
                 button.disabled = false
             }
         }
+
+        // 保存数据到本地（跨域下载也能真正「下载」而不是在浏览器里打开）
+        function saveBlob(blob, filename) {
+            const url = URL.createObjectURL(blob)
+            const anchor = document.createElement('a')
+            anchor.href = url
+            anchor.download = filename || 'download'
+            document.body.appendChild(anchor)
+            anchor.click()
+            anchor.remove()
+            setTimeout(function () { URL.revokeObjectURL(url) }, 60000)
+        }
+
+        function resetButton(button) {
+            button.disabled = false
+            button.textContent = '下载'
+        }
+
+        // 带进度的下载：先走 CDN，出错再退回直连
+        async function startDownload(button) {
+            const path = button.getAttribute('data-path')
+            const name = button.getAttribute('data-name') || 'download'
+            button.disabled = true
+            button.textContent = '连接…'
+            try {
+                const response = await fetch(CDN + encodePath(path), { cache: 'no-cache' })
+                if (!response.ok) throw new Error('HTTP ' + response.status)
+
+                const total = Number(response.headers.get('content-length')) || 0
+                const type = response.headers.get('content-type') || 'application/octet-stream'
+
+                if (!response.body || !response.body.getReader) {
+                    // 老浏览器不支持流式读取，退化成一次性读
+                    button.textContent = '下载中…'
+                    saveBlob(await response.blob(), name)
+                    button.textContent = '完成'
+                    setTimeout(function () { resetButton(button) }, 1500)
+                    return
+                }
+
+                const reader = response.body.getReader()
+                const chunks = []
+                let received = 0
+                button.textContent = total ? '0%' : '下载中…'
+                while (true) {
+                    const step = await reader.read()
+                    if (step.done) break
+                    chunks.push(step.value)
+                    received += step.value.length
+                    if (total) button.textContent = Math.min(99, Math.round(received / total * 100)) + '%'
+                }
+                saveBlob(new Blob(chunks, { type: type }), name)
+                button.textContent = '完成'
+                setTimeout(function () { resetButton(button) }, 1500)
+            } catch (error) {
+                // CDN 不行就走 GitHub Pages 直连（慢但能下），并提示原因
+                const status = document.getElementById('file-count')
+                if (status) status.innerHTML = '<p class="state">CDN 失败（' + escapeHtml(error.message) + '），已改用直连</p>'
+                button.textContent = '直连…'
+                button.disabled = true
+                const anchor = document.createElement('a')
+                anchor.href = encodePath(path)
+                anchor.download = name
+                document.body.appendChild(anchor)
+                anchor.click()
+                anchor.remove()
+                setTimeout(function () { resetButton(button) }, 3000)
+            }
+        }
+
+        document.getElementById('file-items').addEventListener('click', function (event) {
+            const button = event.target.closest ? event.target.closest('.download-btn') : null
+            if (!button || button.disabled) return
+            startDownload(button)
+        })
 
         document.getElementById('refresh').addEventListener('click', function () { load() })
         load()
