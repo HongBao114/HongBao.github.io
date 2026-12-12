@@ -1,11 +1,12 @@
 <!DOCTYPE html>
-<html>
+<html lang="zh-CN">
 <head>
-    <title>我的文件下载站</title>
     <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>红包的文件分享站</title>
     <style>
         body {
-            font-family: Arial, sans-serif;
+            font-family: Arial, "Microsoft YaHei", sans-serif;
             max-width: 800px;
             margin: 0 auto;
             padding: 20px;
@@ -19,36 +20,72 @@
             border-radius: 10px;
             margin-bottom: 30px;
         }
+        .header h1 { margin: 0 0 8px; font-size: 26px; }
+        .header p { margin: 0; opacity: .92; }
         .file-list {
             background: white;
             border-radius: 10px;
             padding: 20px;
             box-shadow: 0 2px 10px rgba(0,0,0,0.1);
         }
+        .file-list h2 {
+            margin: 0 0 4px;
+            font-size: 19px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        .refresh {
+            font-size: 12px;
+            font-weight: normal;
+            color: #667eea;
+            background: #eef0ff;
+            border: none;
+            border-radius: 6px;
+            padding: 5px 10px;
+            cursor: pointer;
+        }
+        .refresh:disabled { opacity: .5; cursor: default; }
+        .group-title {
+            margin: 18px 0 6px;
+            font-size: 13px;
+            color: #888;
+            border-bottom: 1px solid #eee;
+            padding-bottom: 6px;
+        }
+        .group-title:first-child { margin-top: 8px; }
         .file-item {
-            padding: 15px;
+            padding: 14px 0;
             border-bottom: 1px solid #eee;
             display: flex;
             justify-content: space-between;
             align-items: center;
+            gap: 12px;
         }
-        .file-item:last-child {
-            border-bottom: none;
-        }
+        .file-item:last-child { border-bottom: none; }
+        .file-name { word-break: break-all; }
+        .file-sub { display: block; margin-top: 4px; color: #888; font-size: 12px; }
         .download-btn {
+            flex: none;
             background: #4CAF50;
             color: white;
             padding: 8px 15px;
             border-radius: 5px;
             text-decoration: none;
             font-size: 0.9em;
+            white-space: nowrap;
         }
-        .download-btn:hover {
-            background: #45a049;
-        }
-        .error {
-            color: red;
-            font-size: 0.9em;
+        .download-btn:hover { background: #45a049; }
+        .state { color: #888; font-size: 14px; padding: 10px 0; }
+        .error { color: #c0392b; font-size: 14px; line-height: 1.7; }
+        .error a { color: #667eea; }
+        .note {
+            margin: 10px 0 0;
+            padding: 8px 10px;
+            border-radius: 6px;
+            background: #fff8e1;
+            color: #8a6d3b;
+            font-size: 12px;
         }
     </style>
 </head>
@@ -57,83 +94,146 @@
         <h1>📁 欢迎来到红包的文件分享站</h1>
         <p>安全、快速地下载您需要的文件</p>
     </div>
-    
+
     <div class="file-list">
-        <h2>📋 可用文件列表</h2>
-        
-        <div id="file-items"></div>
+        <h2>📋 可用文件列表<button id="refresh" class="refresh" type="button">刷新</button></h2>
+        <div id="file-items"><p class="state">正在读取文件列表…</p></div>
         <div id="file-count"></div>
     </div>
 
     <script>
+        // 自动扫描仓库目录，不依赖手写的 files.json：
+        //   files/ 里的文件（含子文件夹）自动出现；
+        //   根目录里以前上传的老文件也一并列出；网站自己的文件自动跳过。
+        const OWNER = 'HongBao114'
+        const REPO = 'HongBao.github.io'
+        const BRANCH = 'main'
+        const FOLDER = 'files'
+        const API = 'https://api.github.com/repos/' + OWNER + '/' + REPO
 
-        fetch('files.json')
-            .then(response => {
-                if (!response.ok) {
-                    throw new Error('无法加载文件列表，请确保 files.json 存在');
-                }
-                return response.json();
+        // 网站自身的文件，不当作可下载内容
+        const SITE_FILES = ['index.html', 'readme.md', 'cname', 'files.json', '.nojekyll', 'license', 'license.md', '404.html']
+
+        function formatSize(size) {
+            if (typeof size !== 'number' || size < 0) return '未知大小'
+            if (size < 1024) return size + ' B'
+            if (size < 1024 * 1024) return (size / 1024).toFixed(1) + ' KB'
+            return (size / (1024 * 1024)).toFixed(2) + ' MB'
+        }
+
+        function encodePath(path) {
+            return path.split('/').map(encodeURIComponent).join('/')
+        }
+
+        function escapeHtml(text) {
+            return String(text).replace(/[&<>"]/g, function (m) {
+                if (m === '&') return '&amp;'
+                if (m === '<') return '&lt;'
+                if (m === '>') return '&gt;'
+                return '&quot;'
             })
-            .then(files => {
-                const container = document.getElementById('file-items');
-                const countContainer = document.getElementById('file-count');
-                let html = '';
-                let fileCount = 0;
+        }
 
+        function row(item) {
+            return '<div class="file-item">'
+                + '<div class="file-name"><strong>📄 ' + escapeHtml(item.label) + '</strong>'
+                + '<span class="file-sub">大小: ' + formatSize(item.size) + '</span></div>'
+                + '<a href="' + encodePath(item.path) + '" class="download-btn" download>下载</a>'
+                + '</div>'
+        }
 
-                const excluded = ['index.html', 'README.md', 'CNAME', '.htaccess', '.git', '.svn'];
-                const filteredFiles = files.filter(file => {
-                    const name = file.name.toLowerCase();
-                    return !excluded.includes(name) && !file.isDir;
-                });
+        function render(files, note) {
+            const items = document.getElementById('file-items')
+            const counter = document.getElementById('file-count')
+            const folder = files.filter(function (file) { return file.path.indexOf(FOLDER + '/') === 0 })
+            const root = files.filter(function (file) { return file.path.indexOf(FOLDER + '/') !== 0 })
+            const label = function (a, b) { return a.label.localeCompare(b.label, 'zh-Hans-CN', { numeric: true }) }
+            folder.sort(label)
+            root.sort(label)
 
-                filteredFiles.forEach(file => {
+            let html = ''
+            if (note) html += '<p class="note">' + escapeHtml(note) + '</p>'
+            if (!folder.length && !root.length) {
+                html += '<p class="state">还没有文件。把文件传到仓库的 ' + FOLDER + '/ 文件夹里，刷新一下就出现了。</p>'
+            }
+            if (folder.length) {
+                html += '<div class="group-title">📂 ' + FOLDER + ' /</div>' + folder.map(row).join('')
+            }
+            if (root.length) {
+                html += '<div class="group-title">📄 根目录（以前上传的文件）</div>' + root.map(row).join('')
+            }
+            items.innerHTML = html
+            const total = folder.length + root.length
+            counter.innerHTML = total ? '<p class="state">共找到 ' + total + ' 个文件</p>' : ''
+        }
 
-                    let sizeFormatted;
-                    const size = file.size;
-                    if (size > 1024 * 1024) {
-                        sizeFormatted = (size / (1024 * 1024)).toFixed(2) + ' MB';
-                    } else {
-                        sizeFormatted = (size / 1024).toFixed(2) + ' KB';
-                    }
-
-
-                    const safeName = file.name.replace(/[&<>"]/g, function(m) {
-                        if (m === '&') return '&amp;';
-                        if (m === '<') return '&lt;';
-                        if (m === '>') return '&gt;';
-                        if (m === '"') return '&quot;';
-                        return m;
-                    });
-
-
-                    const urlEncoded = encodeURIComponent(file.name);
-
-                    html += `
-                        <div class="file-item">
-                            <div>
-                                <strong>📄 ${safeName}</strong><br>
-                                <small>大小: ${sizeFormatted}</small>
-                            </div>
-                            <a href="${urlEncoded}" class="download-btn" download>下载</a>
-                        </div>
-                    `;
-                    fileCount++;
-                });
-
-                container.innerHTML = html;
-
-
-                if (fileCount === 0) {
-                    countContainer.innerHTML = '<p>暂无文件可下载</p>';
-                } else {
-                    countContainer.innerHTML = `<p><small>共找到 ${fileCount} 个文件</small></p>`;
+        function classify(tree) {
+            const files = []
+            for (let i = 0; i < tree.length; i++) {
+                const entry = tree[i]
+                if (entry.type !== 'blob') continue
+                const path = entry.path
+                const parts = path.split('/')
+                const name = parts[parts.length - 1].toLowerCase()
+                if (name.charAt(0) === '.') continue
+                let hidden = false
+                for (let j = 0; j < parts.length; j++) {
+                    if (parts[j].charAt(0) === '.') hidden = true
                 }
+                if (hidden) continue
+                if (path.indexOf(FOLDER + '/') === 0) {
+                    files.push({ path: path, size: entry.size, label: path.slice(FOLDER.length + 1) })
+                    continue
+                }
+                if (parts.length > 1) continue
+                if (SITE_FILES.indexOf(name) >= 0) continue
+                files.push({ path: path, size: entry.size, label: path })
+            }
+            return files
+        }
+
+        async function loadFromGitHub() {
+            const response = await fetch(API + '/git/trees/' + BRANCH + '?recursive=1', {
+                headers: { accept: 'application/vnd.github+json' },
             })
-            .catch(error => {
-                document.getElementById('file-items').innerHTML = `<p class="error">❌ ${error.message}</p>`;
-                document.getElementById('file-count').innerHTML = '';
-            });
+            if (!response.ok) throw new Error('GitHub 接口返回 ' + response.status)
+            const data = await response.json()
+            if (!data || !Array.isArray(data.tree)) throw new Error('GitHub 返回的内容看不懂')
+            return classify(data.tree)
+        }
+
+        async function loadFallback() {
+            const response = await fetch('files.json?t=' + Date.now())
+            if (!response.ok) throw new Error('没有可用的缓存列表')
+            const data = await response.json()
+            if (!Array.isArray(data)) throw new Error('缓存列表格式不对')
+            return data.map(function (file) {
+                return { path: file.name, size: file.size, label: file.name }
+            })
+        }
+
+        async function load() {
+            const button = document.getElementById('refresh')
+            button.disabled = true
+            try {
+                render(await loadFromGitHub(), '')
+            } catch (error) {
+                try {
+                    render(await loadFallback(), 'GitHub 接口暂时读不到实时列表（' + error.message + '），下面是缓存的列表。')
+                } catch (fallbackError) {
+                    document.getElementById('file-items').innerHTML =
+                        '<p class="error">❌ 读取文件列表失败：' + escapeHtml(error.message) + '<br>'
+                        + '可以直接打开仓库查看：<a href="https://github.com/' + OWNER + '/' + REPO + '">github.com/' + OWNER + '/' + REPO + '</a>'
+                        + '</p>'
+                    document.getElementById('file-count').innerHTML = ''
+                }
+            } finally {
+                button.disabled = false
+            }
+        }
+
+        document.getElementById('refresh').addEventListener('click', function () { load() })
+        load()
     </script>
 </body>
 </html>
